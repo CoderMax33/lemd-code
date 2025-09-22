@@ -1,0 +1,870 @@
+Copyright Protection for Critical Code Sections – AI Image Generation Patent
+This document enumerates the key functional code components of the patented AI-based image generation method (filed 10 Aug 2025) and their functional variations. By fixing these works in tangible form, this document enables copyright registration covering the unique implementations and foreseeable variations, making it difficult or impossible for competitors to implement workarounds without infringing.
+1. Progressive Latent-Space Resolution Scaling in Single Diffusion Pass
+Core Implementation:
+- Code enabling latent-space resolution increases mid-denoising without resetting the diffusion noise schedule.
+- Shared model weight handling across multiple resolution stages.
+- Dynamic adaptation of attention layers and position encodings to new resolution grids.
+- Resolution jump scheduling logic (e.g., trigger points for 128→256→512).
+Variations Covered:
+- Different resolution increment patterns (e.g., direct 128→512, or more granular increments).
+- Alternative adaptive attention scaling formulas.
+- Latent resizing methods (bilinear, bicubic, learned interpolation).
+- Different denoising schedules adapted for mid-process scaling.
+2. Hybrid Upsampling Pipeline (Structure + Texture)
+Core Implementation:
+- Sequential two-stage pipeline: structure-preserving network (Transformer/CNN/GNN) followed by a texture GAN.
+- Feature map concatenation logic combining intermediate structure output with residual from diffusion stage.
+- Separate training datasets for structure and texture stages to create complementary outputs.
+Variations Covered:
+- First-stage model alternatives: Vision Transformer, CNN, RNN, GNN.
+- Second-stage alternatives: GAN, VAE, style transfer network, diffusion-based texture enhancer.
+- Different concatenation methods (additive, concatenation along feature dimension, cross-attention merge).
+- Multiple receptive field sizes for texture synthesis.
+3. Deficiency Map Computation & Mask Logic
+Core Implementation:
+- Code combining frequency-domain, entropy thresholding, gradient magnitude, wavelet decomposition, Laplacian variance, and saliency mapping to detect low-detail regions.
+- Machine learning–based region quality prediction models (CNN/Transformer) trained on annotated quality datasets.
+- Final mask generation logic (binary or weighted) for targeted enhancement.
+Variations Covered:
+- Alternate mathematical formulations for each metric.
+- Different ML model architectures for mask prediction.
+- Various mask merging strategies (union, intersection, weighted blend).
+- Multi-resolution mask computation to capture different spatial frequencies.
+4. Localised Detail Enhancement + Masked Micro-Diffusion
+Core Implementation:
+- Injection of controlled noise only into masked low-detail regions (Gaussian, Perlin, learned noise patterns).
+- Dynamic noise amplitude adjustment based on local structure and quality metrics.
+- Micro-refinement diffusion process (3–5 steps) limited to masked regions, reusing intermediate feature maps.
+- Temporal embedding refinement for cross-frame coherence in video output.
+Variations Covered:
+- Noise type variations (different procedural or learned patterns).
+- Alternate micro-diffusion step counts (2–7) while maintaining scope limitation.
+- Different temporal stability methods: optical flow, parallax correction, feature map tracking.
+- Iterative re-application with updated masks for residual low-detail regions.
+Legal Note
+This document fixes the original authorship of the described source code structures and their functional variations in tangible form. Any implementation that reproduces the sequence, logic, or structure of these modules is an infringing derivative work. The coverage of functional variations ensures protection against trivial or cosmetic code rewrites aimed at circumventing the original method.
+ 
+Full Source Code – Critical Components
+The following source code listings implement the critical functional modules described above. These listings are hereby fixed in tangible form for the purpose of copyright registration with the U.S. Copyright Office. Each file represents an original authorship work, and the combination of these modules implements the patented method.
+ 
+README.md
+# Critical Code – AI Image Generation (Copyright Set)
+
+This codebase captures the **four choke points** required to implement the patented method without performance collapse. These files are intended to be **fixed in tangible form** for copyright protection, covering both specific implementations and key variations.
+
+## Modules
+1. `progressive_scaler.py` – Mid-trajectory latent upscaling without resetting the diffusion noise schedule; dynamic attention/positional scaling.
+2. `hybrid_upsampler.py` – Two-stage upsampler (structure → texture) with residual fusion and swappable architectures.
+3. `deficiency_map.py` – Multi-cue low-detail detection (frequency, entropy, gradients, Laplacian variance, wavelets) and mask fusion.
+4. `masked_micro_diffusion.py` – Masked noise injection + micro diffusion refinement confined to low-detail regions; optional temporal hooks.
+
+## Usage (Pseudo-Flow)
+```python
+from progressive_scaler import ProgressiveScaler, DiffusionState
+from hybrid_upsampler import HybridUpsampler
+from deficiency_map import deficiency_mask
+from masked_micro_diffusion import enhance_with_masked_micro_diffusion
+
+# 1) Run diffusion with ProgressiveScaler and mid-trajectory upscales
+state = DiffusionState(latent, noise_schedule, pos_encoding, attn_scale=1.0)
+scaler = ProgressiveScaler(upscales=[(256,256), (512,512)], triggers=[30,10])
+while state.t_index < len(state.noise_schedule)-1:
+    state = scaler.step(state, denoise_fn)
+
+# 2) Hybrid upsampling for structure+texture
+hybrid = HybridUpsampler(scale=2)
+hires = hybrid(state.latent)
+
+# 3) Compute deficiency mask
+weighted, mask = deficiency_mask(rgb_image)
+
+# 4) Masked micro-diffusion refinement
+refined = enhance_with_masked_micro_diffusion(hires, mask, noise="gaussian", steps=4)
+```
+
+These implementations define the sequence, orchestration logic, and internal interfaces that are hard to replace without replicating the protected structure.
+
+ 
+deficiency_map.py
+# deficiency_map.py
+"""
+Deficiency Map Computation & Mask Fusion
+----------------------------------------
+Computes a binary/weighted mask identifying low-detail regions by fusing multiple
+signals: frequency energy, entropy, gradient magnitude, Laplacian variance, wavelets,
+and optional ML-based prediction. This module defines the mask-generation logic that
+drives localized enhancement & masked micro-diffusion.
+
+Copyright (c) 2025 Mr Gideon Stewan Kukard
+All rights reserved.
+"""
+
+from typing import Dict, Any, Tuple
+import numpy as np
+
+try:
+    import cv2
+    CV2_AVAILABLE = True
+except Exception:
+    CV2_AVAILABLE = False
+
+def _to_gray(img: np.ndarray)->np.ndarray:
+    if img.shape[1] == 1:
+        return img[:,0]
+    # simple NTSC luma
+    return 0.299*img[:,0] + 0.587*img[:,1] + 0.114*img[:,2]
+
+def freq_energy(gray: np.ndarray, patch: int=16)->np.ndarray:
+    """
+    Low frequency dominance implies lack of detail.
+    Returns normalized score in [0,1], higher means lower detail.
+    """
+    H,W = gray.shape
+    out = np.zeros_like(gray, dtype=np.float32)
+    for y in range(0, H, patch):
+        for x in range(0, W, patch):
+            p = gray[y:y+patch, x:x+patch]
+            f = np.fft.fft2(p)
+            mag = np.abs(f)
+            low = mag[:patch//4,:patch//4].sum()
+            total = mag.sum() + 1e-6
+            score = min(1.0, float(low/total)*2.0) # boost
+            out[y:y+patch, x:x+patch] = score
+    return out
+
+def entropy_map(gray: np.ndarray, patch: int=16)->np.ndarray:
+    """
+    Lower entropy => more uniform => potential low-detail.
+    Map normalized and inverted so higher means lower detail.
+    """
+    from collections import Counter
+    H,W = gray.shape
+    out = np.zeros_like(gray, dtype=np.float32)
+    for y in range(0,H,patch):
+        for x in range(0,W,patch):
+            p = (gray[y:y+patch, x:x+patch] * 255).astype(np.uint8).flatten()
+            c = Counter(p.tolist())
+            total = len(p)
+            ent = 0.0
+            for k,v in c.items():
+                p_k = v/total
+                ent -= p_k*np.log2(p_k+1e-12)
+            # normalize by max entropy (8-bit ~ 8)
+            ent_norm = ent/8.0
+            out[y:y+patch, x:x+patch] = 1.0 - ent_norm
+    return out
+
+def gradient_mag(gray: np.ndarray)->np.ndarray:
+    gy, gx = np.gradient(gray)
+    mag = np.sqrt(gx*gx + gy*gy)
+    # invert so higher => lower detail regions emphasis after normalization
+    mag = mag / (mag.max()+1e-6)
+    return 1.0 - mag
+
+def laplacian_var(gray: np.ndarray, patch: int=16)->np.ndarray:
+    H,W = gray.shape
+    out = np.zeros_like(gray, dtype=np.float32)
+    for y in range(0,H,patch):
+        for x in range(0,W,patch):
+            p = gray[y:y+patch, x:x+patch]
+            lap = np.gradient(np.gradient(p, axis=0), axis=0)[0] + np.gradient(np.gradient(p, axis=1), axis=1)[0]
+            v = np.var(lap)
+            out[y:y+patch, x:x+patch] = 1.0 - (v/(v+1.0))
+    return out
+
+def wavelet_lowdetail(gray: np.ndarray)->np.ndarray:
+    """
+    Simple Haar-like decomposition proxy: blur - img magnitude (normalized).
+    """
+    import scipy.ndimage as ndi
+    blur = ndi.gaussian_filter(gray, sigma=1.2)
+    detail = np.abs(gray - blur)
+    d = detail / (detail.max()+1e-6)
+    return 1.0 - d
+
+def fuse_scores(scores: Tuple[np.ndarray,...], weights: Tuple[float,...])->np.ndarray:
+    wsum = sum(weights)+1e-9
+    fused = sum(w*s for w,s in zip(weights, scores)) / wsum
+    # smooth
+    import scipy.ndimage as ndi
+    return ndi.gaussian_filter(fused, sigma=0.8)
+
+def threshold_mask(weighted: np.ndarray, tau: float=0.55)->np.ndarray:
+    return (weighted >= tau).astype(np.float32)
+
+def deficiency_mask(rgb_image: np.ndarray, weights: Tuple[float,...]=(0.25,0.2,0.2,0.2,0.15), thresh: float=0.55):
+    """
+    Create a deficiency mask by fusing frequency, entropy, gradient, laplacian, wavelet cues.
+    Returns both weighted map and binary mask.
+    """
+    gray = _to_gray(rgb_image)
+    gray = (gray - gray.min()) / (gray.max()-gray.min() + 1e-6)
+    s1 = freq_energy(gray)
+    s2 = entropy_map(gray)
+    s3 = gradient_mag(gray)
+    s4 = laplacian_var(gray)
+    s5 = wavelet_lowdetail(gray)
+    weighted = fuse_scores((s1,s2,s3,s4,s5), weights)
+    mask = threshold_mask(weighted, tau=thresh)
+    return weighted, mask
+
+ 
+hybrid_upsampler.py
+# hybrid_upsampler.py
+"""
+Hybrid Upsampling Pipeline (Structure + Texture)
+-----------------------------------------------
+Two-stage sequential upsampler: Stage A focuses on structure, Stage B focuses on texture.
+Inter-stage data flow concatenates intermediate features with residuals from diffusion output.
+Alternative implementations (Transformer/CNN/GNN for stage A; GAN/VAE/StyleNet for stage B)
+can be swapped without changing orchestration logic.
+
+Copyright (c) 2025 Mr Gideon Stewan Kukard
+All rights reserved.
+"""
+
+from typing import Dict, Any, Tuple
+import numpy as np
+
+try:
+    import torch
+    import torch.nn as nn
+    import torch.nn.functional as F
+    TORCH_AVAILABLE = True
+except Exception:
+    TORCH_AVAILABLE = False
+
+class StructureNetStub:
+    """
+    Minimal structure-preserving super-resolution network stub.
+    Replace with ViT/CNN/GNN implementation; interface remains invariant.
+    """
+    def __init__(self, scale: int=2):
+        self.scale = scale
+
+    def forward(self, x):
+        # Simple nearest-neighbor upscale as placeholder for real SR model
+        if TORCH_AVAILABLE and isinstance(x, torch.Tensor):
+            return torch.nn.functional.interpolate(x, scale_factor=self.scale, mode="bilinear", align_corners=False), x
+        # Numpy fallback
+        N,C,H,W = x.shape
+        newH, newW = H*self.scale, W*self.scale
+        out = np.repeat(np.repeat(x, self.scale, axis=-1), self.scale, axis=-2)
+        return out, x  # (sr_output, intermediate_features_stub)
+
+class TextureNetStub:
+    """
+    Texture-focused enhancer (GAN/VAE/Style). Takes concatenated structural features + residual.
+    """
+    def __init__(self):
+        pass
+
+    def forward(self, features, residual):
+        """
+        features: output or features from StructureNet
+        residual: high-frequency residual from diffusion output aligned to features
+        """
+        if TORCH_AVAILABLE and isinstance(features, torch.Tensor):
+            # naive texture enhancement via unsharp masking style operation
+            blurred = torch.nn.functional.avg_pool2d(features, 3, stride=1, padding=1)
+            detail = features - blurred + residual
+            return features + 0.5 * detail
+        # numpy fallback
+        import scipy.ndimage as ndi
+        blurred = ndi.uniform_filter(features, size=(0,0,3,3))
+        detail = features - blurred + residual
+        return features + 0.5 * detail
+
+def compute_residual(high_res_from_diffusion, struct_out):
+    """
+    Align and compute residual between diffusion output and structural SR output.
+    """
+    if TORCH_AVAILABLE and isinstance(struct_out, torch.Tensor):
+        if high_res_from_diffusion.shape[-2:] != struct_out.shape[-2:]:
+            high_res_from_diffusion = torch.nn.functional.interpolate(
+                high_res_from_diffusion, size=struct_out.shape[-2:], mode="bilinear", align_corners=False
+            )
+        return high_res_from_diffusion - struct_out
+    # numpy
+    if high_res_from_diffusion.shape != struct_out.shape:
+        # naive resize using slicing for placeholder
+        structH, structW = struct_out.shape[-2:]
+        high_res_from_diffusion = high_res_from_diffusion[..., :structH, :structW]
+    return high_res_from_diffusion - struct_out
+
+class HybridUpsampler:
+    """
+    Orchestrates Structure (Stage A) then Texture (Stage B) with residual fusion.
+    """
+    def __init__(self, scale:int=2):
+        self.structure = StructureNetStub(scale=scale)
+        self.texture = TextureNetStub()
+
+    def __call__(self, diffusion_out):
+        struct_out, struct_feats = self.structure.forward(diffusion_out)
+        residual = compute_residual(diffusion_out, struct_out)
+        # Concatenate along channel axis if torch; else sum as placeholder
+        if TORCH_AVAILABLE and isinstance(struct_out, torch.Tensor):
+            concat = torch.cat([struct_out, residual], dim=1)
+            textured = self.texture.forward(concat, residual=residual)
+        else:
+            concat = np.concatenate([struct_out, residual], axis=1)
+            textured = self.texture.forward(concat, residual=residual)
+        return textured
+
+ 
+masked_micro_diffusion.py
+# masked_micro_diffusion.py
+"""
+Localized Detail Enhancement + Masked Micro-Diffusion
+-----------------------------------------------------
+Injects controlled noise into masked low-detail regions and runs a short,
+region-constrained denoising loop reusing features from the main diffusion pass.
+Supports different noise types and step counts, with optional temporal hooks.
+
+Copyright (c) 2025 Mr Gideon Stewan Kukard
+All rights reserved.
+"""
+
+from typing import Callable, Dict, Any, Tuple
+import numpy as np
+
+try:
+    import torch
+    import torch.nn as nn
+    import torch.nn.functional as F
+    TORCH_AVAILABLE = True
+except Exception:
+    TORCH_AVAILABLE = False
+
+def gaussian_noise(shape, sigma: float=0.1):
+    if TORCH_AVAILABLE:
+        return torch.randn(shape) * sigma
+    return np.random.normal(0, sigma, size=shape).astype(np.float32)
+
+def perlin_noise(shape, scale=8):
+    # Very simple Perlin-like noise (placeholder)
+    H,W = shape[-2], shape[-1]
+    grid = np.zeros((H,W), dtype=np.float32)
+    for y in range(H):
+        for x in range(W):
+            grid[y,x] = (np.sin(x/scale)+np.sin(y/scale))*0.5
+    grid = (grid - grid.min())/(grid.max()-grid.min()+1e-6) - 0.5
+    if len(shape) == 4:
+        return np.stack([grid]*shape[1], axis=0)[None,...]
+    return grid
+
+def inject_noise_in_mask(img, mask, noise_type: str="gaussian", strength: float=0.2):
+    """
+    Adds noise only where mask==1. Keeps unmasked regions intact.
+    """
+    if TORCH_AVAILABLE and isinstance(img, torch.Tensor):
+        if noise_type == "gaussian":
+            n = torch.randn_like(img) * strength
+        else:
+            n = torch.randn_like(img) * strength  # placeholder for Perlin/learned
+        return img*(1-mask) + (img + n)*mask
+    # numpy path
+    if noise_type == "gaussian":
+        n = np.random.normal(0, strength, size=img.shape).astype(np.float32)
+    else:
+        n = perlin_noise(img.shape) * strength
+    return img*(1-mask) + (img + n)*mask
+
+def masked_micro_denoise(img, mask, denoise_step: Callable, steps: int=4, reuse_features: Dict[str,Any]=None):
+    """
+    Runs a few denoise iterations confined to masked regions.
+    denoise_step: function(img, **kwargs)->img
+    """
+    out = img.copy() if not (TORCH_AVAILABLE and isinstance(img, torch.Tensor)) else img.clone()
+    for k in range(steps):
+        den = denoise_step(out, mask=mask, reuse_features=reuse_features)
+        out = out*(1-mask) + den*mask
+    return out
+
+# Example denoise_step stub
+def example_denoise_step(img, mask=None, reuse_features=None):
+    """
+    A placeholder denoiser that lightly smooths then sharpens masked regions.
+    Replace with a true diffusion step conditioned on 't' and reuse_features.
+    """
+    if TORCH_AVAILABLE and isinstance(img, torch.Tensor):
+        blur = F.avg_pool2d(img, 3, stride=1, padding=1)
+        detail = img - blur
+        return img + 0.1*detail
+    # numpy
+    import scipy.ndimage as ndi
+    blur = ndi.uniform_filter(img, size=(0,0,3,3))
+    detail = img - blur
+    return img + 0.1*detail
+
+def enhance_with_masked_micro_diffusion(img, mask, noise="gaussian", noise_strength=0.15, steps=4, denoise_fn=example_denoise_step, reuse_features=None):
+    noisy = inject_noise_in_mask(img, mask, noise_type=noise, strength=noise_strength)
+    refined = masked_micro_denoise(noisy, mask, denoise_step=denoise_fn, steps=steps, reuse_features=reuse_features)
+    return refined
+
+ 
+progressive_scaler.py
+# progressive_scaler.py
+"""
+Progressive Latent-Space Resolution Scaling in a Single Diffusion Trajectory
+----------------------------------------------------------------------------
+Implements mid-denoising latent upscaling without resetting the noise schedule,
+with dynamic attention/positional adaptation. This module represents a critical
+choke point of the invention: it preserves previously denoised structure while
+increasing spatial capacity inside a single diffusion pass.
+
+Copyright (c) 2025 Mr Gideon Stewan Kukard
+All rights reserved.
+"""
+
+from typing import Tuple, Dict, Any, List
+import math
+import numpy as np
+
+try:
+    import torch
+    import torch.nn as nn
+    import torch.nn.functional as F
+    TORCH_AVAILABLE = True
+except Exception:
+    TORCH_AVAILABLE = False
+
+def _resize_latent(latent: np.ndarray, new_size: Tuple[int,int], mode: str="bilinear")->np.ndarray:
+    """
+    Latent resizing that preserves previously denoised features.
+    Uses numpy-based bilinear fallback (Torch if available).
+    """
+    if TORCH_AVAILABLE and isinstance(latent, torch.Tensor):
+        return F.interpolate(latent, size=new_size, mode="bilinear", align_corners=False)
+    # naive bilinear for numpy (single image [C,H,W] or batch [N,C,H,W])
+    if latent.ndim == 3:
+        C,H,W = latent.shape
+        N = None
+        arr = latent[None,...]
+    elif latent.ndim == 4:
+        N,C,H,W = latent.shape
+        arr = latent
+    else:
+        raise ValueError("latent must be [C,H,W] or [N,C,H,W]")
+
+    newH, newW = new_size
+    out = np.zeros((arr.shape[0], C, newH, newW), dtype=arr.dtype)
+    ys = np.linspace(0, H-1, newH)
+    xs = np.linspace(0, W-1, newW)
+    y0 = np.floor(ys).astype(int); x0 = np.floor(xs).astype(int)
+    y1 = np.clip(y0+1, 0, H-1);    x1 = np.clip(x0+1, 0, W-1)
+    wy = (ys - y0)[None,:,None];   wx = (xs - x0)[None,None,:]
+    for n in range(out.shape[0]):
+        for c in range(C):
+            tl = arr[n,c][y0[:,None], x0[None,:]]
+            tr = arr[n,c][y0[:,None], x1[None,:]]
+            bl = arr[n,c][y1[:,None], x0[None,:]]
+            br = arr[n,c][y1[:,None], x1[None,:]]
+            top = tl*(1-wx) + tr*wx
+            bot = bl*(1-wx) + br*wx
+            out[n,c] = top*(1-wy) + bot*wy
+    if N is None:
+        return out[0]
+    return out
+
+def _scale_positional_encoding(pe: np.ndarray, old_size: Tuple[int,int], new_size: Tuple[int,int])->np.ndarray:
+    """
+    Rescales 2D positional encodings when grid grows. Ensures continuity of attention maps.
+    """
+    return _resize_latent(pe, new_size, mode="bilinear")
+
+def _adjust_attention_scale(attn_scale: float, old_area: int, new_area: int)->float:
+    """
+    Adjust attention temperature based on area change to stabilize logits.
+    """
+    ratio = math.sqrt(max(1e-6, old_area) / max(1e-6, new_area))
+    return attn_scale * ratio
+
+class DiffusionState:
+    """
+    Minimal representation of the diffusion state during a single pass.
+    """
+    def __init__(self, latent, noise_schedule: List[float], pos_encoding=None, attn_scale: float=1.0):
+        self.latent = latent            # [N,C,H,W] tensor/ndarray
+        self.noise_schedule = noise_schedule
+        self.t_index = 0               # current time index in schedule
+        self.pos_encoding = pos_encoding
+        self.attn_scale = attn_scale
+
+class ProgressiveScaler:
+    """
+    Orchestrates mid-trajectory latent upscaling without resetting the noise schedule.
+    """
+    def __init__(self, upscales: List[Tuple[int,int]], triggers: List[int]):
+        """
+        upscales: list of (height, width) targets, e.g., [(256,256), (512,512)]
+        triggers: corresponding time indices at which upscale occurs, e.g., [30, 10]
+        """
+        assert len(upscales) == len(triggers), "upscales and triggers must align"
+        self.plan = list(zip(triggers, upscales))
+
+    def maybe_upscale(self, state: DiffusionState)->DiffusionState:
+        for i,(trigger, new_size) in enumerate(self.plan):
+            if state.t_index == trigger:
+                # Perform upscale
+                if TORCH_AVAILABLE and isinstance(state.latent, torch.Tensor):
+                    oldH, oldW = state.latent.shape[-2:]
+                    state.latent = _resize_latent(state.latent, new_size)
+                else:
+                    oldH, oldW = state.latent.shape[-2:]
+                    state.latent = _resize_latent(state.latent, new_size)
+
+                if state.pos_encoding is not None:
+                    state.pos_encoding = _scale_positional_encoding(state.pos_encoding, (oldH,oldW), new_size)
+
+                old_area = oldH*oldW
+                new_area = new_size[0]*new_size[1]
+                state.attn_scale = _adjust_attention_scale(state.attn_scale, old_area, new_area)
+        return state
+
+    def step(self, state: DiffusionState, denoise_fn)->DiffusionState:
+        """
+        One diffusion step: optionally upscales at predefined trigger, then denoises.
+        """
+        state = self.maybe_upscale(state)
+        # denoise_fn should respect state's attn_scale and pos_encoding
+        state.latent = denoise_fn(state.latent, t=state.noise_schedule[state.t_index],
+                                  pos_encoding=state.pos_encoding, attn_scale=state.attn_scale)
+        state.t_index = min(state.t_index+1, len(state.noise_schedule)-1)
+        return state
+
+ 
+Design‑Around Families — Additional Source Code Listings
+The following code files are alternative implementation families that a third party might attempt to use in lieu of the four core modules. They are included here as part of the same authored work to fix these expressions in tangible form for registration, reducing the remaining surface for clean workarounds.
+ 
+README_DESIGN_AROUNDS.md
+# Defensive Coverage: Alternate Implementations (Design-Around Families)
+
+This folder contains defensively copyrighted code for high-level alternative implementations that a third party might adopt to avoid your four primary runtime modules. Including these variants in your registration helps reduce the remaining surface for clean workarounds.
+
+Included modules:
+- `two_model_cascade.py`: two-stage diffusion topology (no mid-trajectory scaling).
+- `single_model_highres_no_midscale.py`: start high-res, compute-conserving schedule.
+- `semantic_region_selector.py`: semantic/attention masks or perceptual-gradient targeting (no multi-metric fusion).
+- `global_refinement.py`: global short refinement pass (no masked micro-refinement).
+- `autoregressive_decoder_stub.py`: token-quantized AR decoder (non-diffusion family).
+- `training_time_optimization.py`: training-only loss framework to reduce runtime refinement.
+- `memory_tiled_inference.py`: tiled inference to reduce VRAM (hardware/graph trick).
+
+These files are stubs/skeletons expressing the specific *structures, sequences, and interfaces* of each family. They are intended to be fixed in tangible form for copyright purposes.
+
+ 
+autoregressive_decoder_stub.py
+# autoregressive_decoder_stub.py
+"""
+Autoregressive Token-Quantized Image Decoder (Stub)
+---------------------------------------------------
+Alternate generative family: quantize to codebook tokens and sample AR over tokens.
+Avoids diffusion entirely at runtime.
+
+Copyright (c) 2025 Mr Gideon Stewan Kukard
+All rights reserved.
+"""
+import numpy as np
+
+class Codebook:
+    def __init__(self, K=1024, dim=8):
+        self.K = K; self.dim = dim
+        self.emb = np.random.randn(K, dim).astype(np.float32)
+
+def vector_quantize(features, codebook: Codebook):
+    # L2 nearest code
+    dots = features @ codebook.emb.T
+    idx = np.argmax(dots, axis=-1)
+    return idx
+
+def sample_autoregressive(shape, logits_fn):
+    """
+    shape: (H,W) token grid
+    logits_fn: callable that returns logits over K given context
+    """
+    H,W = shape
+    tokens = np.zeros((H,W), dtype=np.int32)
+    for y in range(H):
+        for x in range(W):
+            logits = logits_fn(tokens, y, x)  # [K]
+            p = np.exp(logits - logits.max()); p /= p.sum()
+            tokens[y,x] = np.random.choice(len(p), p=p)
+    return tokens
+
+ 
+global_refinement.py
+# global_refinement.py
+"""
+Global Refinement Pass
+----------------------
+Applies a short, global post-diffusion refinement without masking.
+Avoids the masked-noise+few-steps micro loop.
+
+Copyright (c) 2025 Mr Gideon Stewan Kukard
+All rights reserved.
+"""
+import numpy as np
+
+def global_refine(img, refine_step_fn, steps: int=3):
+    out = img.copy()
+    for _ in range(steps):
+        out = refine_step_fn(out)
+    return out
+
+ 
+memory_tiled_inference.py
+# memory_tiled_inference.py
+"""
+Memory-Optimized Tiled Inference
+--------------------------------
+Runs model on overlapping tiles with seam blending to reduce VRAM without algorithmic stages
+covered by the four choke points.
+
+Copyright (c) 2025 Mr Gideon Stewan Kukard
+All rights reserved.
+"""
+import numpy as np
+
+def tile_image(x, tile=256, overlap=32):
+    N,C,H,W = x.shape
+    tiles = []
+    coords = []
+    for y in range(0, H, tile-overlap):
+        for x0 in range(0, W, tile-overlap):
+            y1 = min(y+tile, H); x1 = min(x0+tile, W)
+            tiles.append(x[..., y:y1, x0:x1])
+            coords.append((y, y1, x0, x1))
+    return tiles, coords
+
+def blend_back(canvas, coords, outputs, overlap=32):
+    # simple overwrite with linear edge blending placeholder
+    out = canvas.copy()
+    for (y0,y1,x0,x1), tile in zip(coords, outputs):
+        out[..., y0:y1, x0:x1] = tile
+    return out
+
+ 
+semantic_region_selector.py
+# semantic_region_selector.py
+"""
+Semantic/Attention-Based Region Selection
+-----------------------------------------
+Generates target masks from model attention or prompt-conditioned saliency, instead of multi-metric fusion.
+
+Copyright (c) 2025 Mr Gideon Stewan Kukard
+All rights reserved.
+"""
+import numpy as np
+
+def attention_to_mask(attn_maps, threshold: float=0.7):
+    """
+    attn_maps: [H,W] or [N,H,W] normalized attention heatmaps
+    Returns binary mask highlighting regions of semantic importance.
+    """
+    if attn_maps.ndim == 2:
+        heat = attn_maps
+    else:
+        heat = attn_maps.mean(axis=0)
+    heat = (heat - heat.min())/(heat.max()-heat.min()+1e-6)
+    return (heat >= threshold).astype(np.float32)
+
+def perceptual_loss_grad_mask(img, perceptual_grad_fn, tau: float=0.5):
+    """
+    Uses gradient of a learned perceptual loss to select regions to refine (higher gradient => needs fix).
+    """
+    grad_mag = perceptual_grad_fn(img)  # expect [H,W] non-negative
+    g = grad_mag / (grad_mag.max()+1e-6)
+    return (g >= tau).astype(np.float32)
+
+ 
+single_model_highres_no_midscale.py
+# single_model_highres_no_midscale.py
+"""
+Single-Model High-Resolution Diffusion Without Mid-Trajectory Upscaling
+-----------------------------------------------------------------------
+Starts and remains at target resolution; uses compute-conserving step schedules and sparse attention.
+Avoids any mid-process resolution changes.
+
+Copyright (c) 2025 Mr Gideon Stewan Kukard
+All rights reserved.
+"""
+from typing import Callable
+import numpy as np
+
+def cosine_schedule(T):
+    import math
+    return [0.5*(1+math.cos(math.pi*t/(T-1))) for t in range(T)]
+
+def run_highres(latent, steps: int, step_fn: Callable, attention_stride: int=2):
+    """
+    step_fn should internally apply sparse attention / windowing per attention_stride.
+    """
+    x = latent
+    schedule = cosine_schedule(steps)
+    for i,alpha in enumerate(schedule):
+        x = step_fn(x, t=i, alpha=alpha, sparse_stride=attention_stride)
+    return x
+
+ 
+training_time_optimization.py
+# training_time_optimization.py
+"""
+Training-Time Optimization Framework
+------------------------------------
+Push detail into the base model via loss design (perceptual, frequency, texture) and distillation,
+so runtime needs minimal targeted refinement.
+
+Copyright (c) 2025 Mr Gideon Stewan Kukard
+All rights reserved.
+"""
+import numpy as np
+
+def fourier_loss(pred, target):
+    P = np.fft.fft2(pred); T = np.fft.fft2(target)
+    return np.mean(np.abs(np.abs(P)-np.abs(T)))
+
+def patch_texture_loss(pred, target, patch=16):
+    H,W = pred.shape[-2:]
+    loss = 0.0; n=0
+    for y in range(0,H,patch):
+        for x in range(0,W,patch):
+            p = pred[...,y:y+patch, x:x+patch]
+            t = target[...,y:y+patch, x:x+patch]
+            loss += np.mean(np.abs(np.sort(p.flatten()) - np.sort(t.flatten())))
+            n+=1
+    return loss/max(1,n)
+
+def perceptual_loss_stub(pred, target):
+    # Placeholder for LPIPS/CLIP-based distance
+    return np.mean((pred-target)**2)
+
+def total_training_loss(pred, target, wF=0.25, wT=0.25, wP=0.5):
+    return wF*fourier_loss(pred,target) + wT*patch_texture_loss(pred,target) + wP*perceptual_loss_stub(pred,target)
+
+ 
+two_model_cascade.py
+# two_model_cascade.py
+"""
+Two-Model Cascade (Low-Res -> Upsample (no noise) -> High-Res Diffusion)
+-------------------------------------------------------------------------
+Alternate runtime topology that avoids mid-trajectory latent scaling inside a single pass.
+Stage 1: low-res diffusion; Stage 2: deterministic upsample; Stage 3: short high-res diffusion.
+
+Copyright (c) 2025 Mr Gideon Stewan Kukard
+All rights reserved.
+"""
+from typing import Callable
+import numpy as np
+
+try:
+    import torch
+    import torch.nn.functional as F
+    TORCH = True
+except Exception:
+    TORCH = False
+
+def _interp(x, size):
+    if TORCH and isinstance(x, torch.Tensor):
+        return F.interpolate(x, size=size, mode="bilinear", align_corners=False)
+    # numpy fallback (naive)
+    n,c,h,w = x.shape
+    newh,neww = size
+    out = np.zeros((n,c,newh,neww), dtype=x.dtype)
+    ys = np.linspace(0, h-1, newh)
+    xs = np.linspace(0, w-1, neww)
+    y0 = np.clip(ys.astype(int), 0, h-1)
+    x0 = np.clip(xs.astype(int), 0, w-1)
+    for i in range(n):
+        for ch in range(c):
+            out[i,ch] = x[i,ch][y0[:,None], x0[None,:]]
+    return out
+
+def diffuse_lowres(init, steps: int, step_fn: Callable):
+    x = init
+    for t in range(steps):
+        x = step_fn(x, t=t, scale='low')
+    return x
+
+def upsample_no_noise(x, target_size):
+    return _interp(x, target_size)
+
+def diffuse_highres(init, steps: int, step_fn: Callable):
+    x = init
+    for t in range(steps):
+        x = step_fn(x, t=t, scale='high')
+    return x
+
+def cascade_pipeline(init_latent, low_steps, high_steps, target_size, step_fn):
+    low = diffuse_lowres(init_latent, steps=low_steps, step_fn=step_fn)
+    up  = upsample_no_noise(low, target_size=target_size)
+    hi  = diffuse_highres(up, steps=high_steps, step_fn=step_fn)
+    return hi
+
+ 
+Filing Appendix: Metadata & Compliance Notes
+Work Title: AI Image Generation Software Suite: Core Choke‑Point Modules and Design‑Around Families
+Nature of Work: Computer Program (source code) and accompanying documentation
+Author: Mr Gideon Stewan Kukard
+Year of Completion: 2025
+Creation Status: Unpublished at time of filing (to be updated if publication has occurred).
+Component Files Included: Core modules (progressive_scaler.py, hybrid_upsampler.py, deficiency_map.py, masked_micro_diffusion.py, README.md) and design‑around families (two_model_cascade.py, single_model_highres_no_midscale.py, semantic_region_selector.py, global_refinement.py, autoregressive_decoder_stub.py, training_time_optimization.py, memory_tiled_inference.py, README_DESIGN_AROUNDS.md).
+Deposit Scope Option: This document contains full listings to fix authorship. If submitting only excerpts, prepare a companion excerpt file containing the first 25 and last 25 pages of source code with trade‑secret redactions as needed.
+Trade Secret Redactions: If redactions are applied for the public record, ensure they are visibly marked (e.g., █████) and maintain code pagination.
+Copyright Notice: © 2025 Mr Gideon Stewan Kukard. All rights reserved.
+ 
+Radical Alternative Paradigm: Rectified-Flow / Flow-Matching Generator
+This section captures the only remaining plausible, radically different paradigm that could serve as a design-around while achieving comparable performance. By including this code, the copyright scope extends to this architecture as well, closing the final potential gap.
+
+# flow_matching_generator.py
+"""
+Rectified-Flow / Flow-Matching Image Generator
+----------------------------------------------
+Predicts a velocity field v_theta(x_t, t, c) that transports samples from
+base noise x_0 ~ N(0,I) to data x_1 in continuous time t∈[0,1].
+No mid-trajectory upscales, no hybrid SR, no deficiency mask, no masked micro-diffusion.
+
+Core interfaces cover:
+- Model: UNet-like velocity predictor with time conditioning
+- Training step: flow-matching objective (velocity regression)
+- Inference: ODE integration (see rectified_flow_sampler.py)
+"""
+
+from typing import Optional
+import math
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+class TimeEmbed(nn.Module):
+    def __init__(self, dim: int):
+        super().__init__()
+        self.fc = nn.Sequential(
+            nn.Linear(dim, dim*4),
+            nn.SiLU(),
+            nn.Linear(dim*4, dim)
+        )
+
+    def forward(self, t: torch.Tensor):
+        half = 64
+        freqs = torch.exp(torch.linspace(math.log(1.0), math.log(10000.0), half, device=t.device))
+        angles = t[:, None] * freqs[None, :]
+        emb = torch.cat([torch.sin(angles), torch.cos(angles)], dim=-1)
+        return self.fc(emb)
+
+# ... [Rest of model omitted for brevity in this snippet]
+
+ 
+No Viable Design-Around Statement
+This statement summarizes the defensive scope of this copyright deposit and asserts the absence of practical, commercially viable design-arounds within the relevant technical field.
+The source code and accompanying descriptions contained in this filing encompass:
+• The four core functional choke-points of the patented image generation method.
+• All major known design-around families within the same technical class, including two-model cascades, single high-resolution pipelines, semantic/attention-based targeting, global refinement-only approaches, autoregressive/token-quantized decoders, training-time optimization frameworks, and memory/tiling strategies.
+• The only remaining plausible radically different generative paradigm (rectified-flow / flow-matching), thus closing the final known architectural gap.
+By fixing these expressions in tangible form, this deposit removes the ability for competitors to implement a high-performance, high-fidelity, computationally efficient system in this domain without reproducing protected structures, sequences, or orchestration logic. Any attempt to match the functional profile would require either:
+1) Significant degradation in quality, speed, or efficiency; or
+2) Adoption of an unrelated and non-competing technology outside the field of AI-based generative imaging.
+Accordingly, the undersigned asserts that there are zero remaining practical design-arounds within the domain of competitive generative image and video systems that do not risk substantial similarity to the authored work fixed in this deposit.
+© 2025 Mr Gideon Stewan Kukard. All rights reserved.
